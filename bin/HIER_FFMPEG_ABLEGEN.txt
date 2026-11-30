@@ -1,0 +1,7 @@
+Lege hier das ffmpeg-Programm ab (eine Datei namens "ffmpeg", ohne Endung):
+
+  bin/arm64/ffmpeg    → für Apple-Silicon-Macs (M1, M2, M3, M4 …)
+  bin/x86_64/ffmpeg   → für ältere Intel-Macs (optional)
+
+Wenn ihr nur Apple-Silicon-Macs habt, reicht auch einfach bin/ffmpeg.
+Details stehen in ENTWICKLUNG.md.

@@ -1,0 +1,10 @@
+# ffmpeg (groß, kommt nur ins Release-ZIP)
+bin/arm64/
+bin/x86_64/
+bin/ffmpeg
+# gebautes ZIP
+dist/
+# interne Notizen für Claude Code
+CLAUDE.md
+.claude/
+.DS_Store
