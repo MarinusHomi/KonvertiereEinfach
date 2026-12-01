@@ -5,7 +5,7 @@
 #  aufgerufen. Kompatibel mit /bin/bash 3.2 (macOS-Standard).
 # =============================================================================
 
-VERSION="1.3.1"
+VERSION="1.4"
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 FFMPEG="$DIR/ffmpeg"
@@ -364,6 +364,8 @@ probe() {
   CUR_DUR="$(echo "$info" | awk -F'[:, ]+' '/Duration:/ { printf "%.2f", $3*3600 + $4*60 + $5; exit }')"
   CUR_DUR="${CUR_DUR:-0}"
   vline="$(echo "$info" | grep -m1 'Video:')"
+  # Farbraum angegeben? Nur dann darf der ProRes-Chip ran – ohne Angabe verfälscht er die Farben
+  case "$vline" in *bt709*|*bt2020*|*smpte170m*|*bt470bg*|*smpte240m*) COLOR_TAGGED=1 ;; *) COLOR_TAGGED="" ;; esac
   TONEMAP=""
   case "$vline" in
     *arib-std-b67*) TONEMAP=",zscale=tin=arib-std-b67:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=203" ;;
@@ -414,7 +416,7 @@ fit() {
 v_mp4() {   # $3 = max. lange Seite, $4 = CRF
   local tags=""; [ -n "$TONEMAP" ] && tags="$SDR_TAGS"
   if [ -z "$MAXB" ]; then
-    ff $TRIM -i "$1" -map 0:v:0 "${AMAP[@]}" -vf "$(fit "$3")$TONEMAP" -c:v libx264 -preset medium -crf "$4" \
+    ff $HWDEC $TRIM -i "$1" -map 0:v:0 "${AMAP[@]}" -vf "$(fit "$3")$TONEMAP" -c:v libx264 -preset faster -crf "$4" \
        -pix_fmt yuv420p $tags -c:a aac -b:a 192k -movflags +faststart "$2"
     return
   fi
@@ -431,7 +433,7 @@ v_mp4() {   # $3 = max. lange Seite, $4 = CRF
   for try in 1 2 3 4; do
     log "  Ziel $(human "$MAXB"): Video max. ${vk} kbit/s, Ton ${ak} kbit/s"
     [ "$try" -gt 1 ] && set_status "$CUR_TEXT – noch etwas kleiner (Versuch $try)"
-    ff $TRIM -i "$1" -map 0:v:0 "${AMAP[@]}" -vf "$(fit "$3")$TONEMAP" -c:v libx264 -preset medium -crf "$4" \
+    ff $HWDEC $TRIM -i "$1" -map 0:v:0 "${AMAP[@]}" -vf "$(fit "$3")$TONEMAP" -c:v libx264 -preset faster -crf "$4" \
        -maxrate "${vk}k" -bufsize "$((vk * 2))k" -pix_fmt yuv420p $tags -c:a aac -b:a "${ak}k" \
        -movflags +faststart "$2" || return 1
     fits "$2" && return 0
@@ -439,11 +441,22 @@ v_mp4() {   # $3 = max. lange Seite, $4 = CRF
   done
   return 2
 }
-v_prores() { ff $TRIM -i "$1" -map 0:v:0 "${AMAP[@]}" -c:v prores_ks -profile:v "$3" -pix_fmt yuv422p10le -c:a pcm_s24le "$2"; }
+# ProRes über den ProRes-Chip des Macs (3–6× schneller, gleiches Format, HDR bleibt).
+# Nur wenn das Video seinen Farbraum angibt (ohne Angabe rechnet der Chip die Farben falsch um);
+# sonst oder wenn es nicht klappt (z. B. Intel-Mac) wie bisher per Software
+v_prores() {
+  if [ -n "$COLOR_TAGGED" ]; then
+    ff $HWDEC $TRIM -i "$1" -map 0:v:0 "${AMAP[@]}" -c:v prores_videotoolbox -profile:v "$3" -pix_fmt p210le \
+       -c:a pcm_s24le "$2" && return 0
+    cancelled && return 1
+    log "  ProRes-Hardware nicht verfügbar → Software"
+  fi
+  ff $HWDEC $TRIM -i "$1" -map 0:v:0 "${AMAP[@]}" -c:v prores_ks -profile:v "$3" -pix_fmt yuv422p10le -c:a pcm_s24le "$2"
+}
 v_gif() {   # $3 = lange Seite (gerade, nur verkleinern); bei max. Dateigröße schrittweise kleiner
   local w="$3"
   while :; do
-    ff $TRIM -i "$1" -vf "fps=15,scale='if(gte(iw,ih),trunc(min($w,iw)/2)*2,-2)':'if(gte(iw,ih),-2,trunc(min($w,ih)/2)*2)':flags=lanczos,setsar=1$TONEMAP,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4" -loop 0 "$2" || return 1
+    ff $HWDEC $TRIM -i "$1" -vf "fps=15,scale='if(gte(iw,ih),trunc(min($w,iw)/2)*2,-2)':'if(gte(iw,ih),-2,trunc(min($w,ih)/2)*2)':flags=lanczos,setsar=1$TONEMAP,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4" -loop 0 "$2" || return 1
     fits "$2" && return 0
     w=$((w * 4 / 5)); [ "$w" -lt 80 ] && return 2
     log "  zu groß → GIF ${w} px (lange Seite)"
@@ -459,7 +472,7 @@ v_still() {
   # ohne „-frames:v 1“ rechnet ffmpeg den ganzen Rest des Videos mit (sehr langsam bei HDR)
   if [ "$STILL_AT" = end ]; then seek="-sseof -0.25"; else seek="-ss $STILL_AT"; one="-frames:v 1"; fi
   local vf=(); [ -n "$TONEMAP" ] && vf=(-vf "$EVEN$TONEMAP")   # HDR → normale Farben (braucht gerade Maße)
-  ff $seek -i "$1" -map 0:v:0 "${vf[@]}" $one -update 1 "$png" || return 1
+  ff $HWDEC $seek -i "$1" -map 0:v:0 "${vf[@]}" $one -update 1 "$png" || return 1
   [ -s "$png" ] || return 1
   img_convert "$3" "$png" "$2" 0 0
 }
@@ -734,7 +747,9 @@ disown "$UIPID" 2>/dev/null
 
 for src in "$@"; do
   res="$TMP/ergebnis.$ext"; rm -f "$res"
-  CUR_DUR=0; TONEMAP=""; TRIM=""; reason=""
+  CUR_DUR=0; TONEMAP=""; TRIM=""; reason=""; HWDEC=""
+  # Videos über die Hardware des Macs dekodieren (ffmpeg fällt bei Bedarf selbst auf Software zurück)
+  [ "$cat" = video ] && [ "$(lower_ext "$src")" != gif ] && HWDEC="-hwaccel videotoolbox"
   [ "$fn" = img ] || probe "$src"
   CUR_TEXT="Konvertiere „$(basename "$src")“ nach $fmt …"
   set_status "$CUR_TEXT"
