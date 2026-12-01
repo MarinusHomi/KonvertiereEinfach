@@ -5,7 +5,7 @@
 #  aufgerufen. Kompatibel mit /bin/bash 3.2 (macOS-Standard).
 # =============================================================================
 
-VERSION="1.4"
+VERSION="1.5"
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 FFMPEG="$DIR/ffmpeg"
@@ -416,6 +416,14 @@ fit() {
 v_mp4() {   # $3 = max. lange Seite, $4 = CRF
   local tags=""; [ -n "$TONEMAP" ] && tags="$SDR_TAGS"
   if [ -z "$MAXB" ]; then
+    # Originalgröße: Hardware-Encoder des Macs (gemessen: gleiche Qualität, ~2× schneller,
+    # ~halb so groß). Nur mit Farbraum-Angabe (wie bei ProRes); sonst/bei Fehler x264
+    if [ "$3" -eq 0 ] && [ -n "$COLOR_TAGGED" ]; then
+      ff $HWDEC $TRIM -i "$1" -map 0:v:0 "${AMAP[@]}" -vf "$(fit "$3")$TONEMAP" -c:v h264_videotoolbox -q:v 70 \
+         -pix_fmt yuv420p $tags -c:a aac -b:a 192k -movflags +faststart "$2" && return 0
+      cancelled && return 1
+      log "  H.264-Hardware nicht verfügbar → Software"
+    fi
     ff $HWDEC $TRIM -i "$1" -map 0:v:0 "${AMAP[@]}" -vf "$(fit "$3")$TONEMAP" -c:v libx264 -preset faster -crf "$4" \
        -pix_fmt yuv420p $tags -c:a aac -b:a 192k -movflags +faststart "$2"
     return
