@@ -1,7 +1,7 @@
 # Datei konvertieren – Rechtsklick-Konverter für den Mac
 
 Rechtsklick auf eine Datei → **Schnellaktionen → Datei konvertieren** → Format und Qualität wählen → fertig.
-Die neue Datei landet im selben Ordner und wird im Finder markiert, das Original bleibt unangetastet. Mehrere Dateien gleichzeitig gehen auch.
+Die neue Datei landet im selben Ordner und wird im Finder markiert, das Original bleibt unangetastet. Mehrere Dateien gleichzeitig gehen auch – viele Fotos werden dabei parallel umgewandelt. Der Dialog merkt sich Format und Qualität, die du zuletzt gewählt hast (getrennt für Bilder, Videos und Audio).
 
 Für alle, die ab und zu ein Video, Bild oder eine Audiodatei umwandeln müssen und kein eigenes Programm dafür haben. Läuft auf Macs mit Apple-Chip (M1, M2, M3 …), braucht keine Admin-Rechte und kein Homebrew.
 
@@ -43,7 +43,7 @@ Die Warnung kommt, weil das Tool nicht von Apple signiert ist. Über die Termina
 | **Bild** (HEIC, AVIF, WebP, PNG, JPG, TIFF …) | JPG / PNG / WebP → Originalgröße / Groß 2560 px / Mittel 1920 px / Klein 1080 px – oder „Bildgröße ändern“ mit eigener max. Breite × Höhe |
 | **Audio** (WAV, MP3, M4A, FLAC, AIFF …) | MP3 → 320 / 192 / 128 kbit/s · WAV → 24 / 16 bit · M4A → 256 / 128 kbit/s · AAC → 256 / 128 kbit/s |
 
-Das Format, das die Datei schon hat, wird nicht angeboten (außer MP4 → MP4 und GIF → GIF, z. B. zum Verkleinern oder Kürzen).
+Bei Bildern und Audio kann man auch das gleiche Format wählen – z. B. JPG → JPG, um Fotos zu komprimieren, zu verkleinern oder Metadaten zu entfernen. Bei Videos geht MP4 → MP4 und GIF → GIF.
 
 **Häkchen im Dialog**
 - **Maximale Dateigröße** (MP4, GIF, MP3, M4A, AAC, JPG, PNG, WebP): Das Tool senkt Bitrate bzw. Qualität und verkleinert notfalls die Pixel. Klappt es nicht ganz, wird die Datei trotzdem gespeichert und es gibt einen Hinweis.

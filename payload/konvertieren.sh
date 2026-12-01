@@ -5,11 +5,11 @@
 #  aufgerufen. Kompatibel mit /bin/bash 3.2 (macOS-Standard).
 # =============================================================================
 
-VERSION="1.5"
+VERSION="1.7"
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 FFMPEG="$DIR/ffmpeg"
-LOG="$HOME/Library/Logs/Konvertieren.log"
+LOG="${KONVERTIEREN_LOG:-$HOME/Library/Logs/Konvertieren.log}"   # Test-Schalter: eigenes Protokoll
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 mkdir -p "$(dirname "$LOG")"
 
@@ -132,7 +132,7 @@ set_status() {
 cancelled() { [ -e "$TMP/abbruch" ]; }
 
 # choose <Frage> <Name 2. Menü> <image|video|audio> <Formate mit Max.-Größe, kommagetrennt>
-#        "Format|Stufe 1|Stufe 2" "Format|Stufe 1" ...
+#        <Vorauswahl „Format|Stufe“ oder leer> "Format|Stufe 1|Stufe 2" "Format|Stufe 1" ...
 # Dialog wie Apples „Bild konvertieren“: Format, darunter Qualität/Größe (passt
 # sich dem Format an), bei Bildern „Bildgröße ändern“ (Breite × Höhe) und
 # „Metadaten entfernen“, bei Video/Audio „Kürzen“ (bei Standbildern „Bestimmter
@@ -209,7 +209,7 @@ function secs(f) {  // Zeit aus Textfeld: „15“, „1:05“, „1:02:03“, �
 function run(argv) {
   kind = argv[2]; isImage = kind === 'image'; hasTrim = kind === 'video' || kind === 'audio';
   maxFormats = argv[3].split(',');
-  for (var i = 4; i < argv.length; i++) specs.push(argv[i].split('|'));
+  for (var i = 5; i < argv.length; i++) specs.push(argv[i].split('|'));
   var app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
   app.activateIgnoringOtherApps(true);
@@ -277,7 +277,12 @@ function run(argv) {
   unitPopup.selectItemWithTitle(isImage ? 'KB' : 'MB');
   view.addSubview(unitPopup);
 
-  fill(0); update();
+  // zuletzt gewähltes Format + Stufe vorauswählen (falls hier angeboten)
+  var pre = argv[4].split('|'), fi = 0;
+  for (var k2 = 0; k2 < specs.length; k2++) if (specs[k2][0] === pre[0]) fi = k2;
+  fPopup.selectItemAtIndex(fi); fill(fi);
+  if (pre[1] && specs[fi][0] === pre[0] && specs[fi].indexOf(pre[1]) > 0) qPopup.selectItemWithTitle(pre[1]);
+  update();
 
   var alert = $.NSAlert.alloc.init;
   alert.messageText = 'Datei konvertieren';
@@ -418,7 +423,7 @@ v_mp4() {   # $3 = max. lange Seite, $4 = CRF
   if [ -z "$MAXB" ]; then
     # Originalgröße: Hardware-Encoder des Macs (gemessen: gleiche Qualität, ~2× schneller,
     # ~halb so groß). Nur mit Farbraum-Angabe (wie bei ProRes); sonst/bei Fehler x264
-    if [ "$3" -eq 0 ] && [ -n "$COLOR_TAGGED" ]; then
+    if [ "$3" -eq 0 ] && [ -n "$COLOR_TAGGED" ] && [ -z "$KONVERTIEREN_OHNE_HW" ]; then
       ff $HWDEC $TRIM -i "$1" -map 0:v:0 "${AMAP[@]}" -vf "$(fit "$3")$TONEMAP" -c:v h264_videotoolbox -q:v 70 \
          -pix_fmt yuv420p $tags -c:a aac -b:a 192k -movflags +faststart "$2" && return 0
       cancelled && return 1
@@ -453,7 +458,7 @@ v_mp4() {   # $3 = max. lange Seite, $4 = CRF
 # Nur wenn das Video seinen Farbraum angibt (ohne Angabe rechnet der Chip die Farben falsch um);
 # sonst oder wenn es nicht klappt (z. B. Intel-Mac) wie bisher per Software
 v_prores() {
-  if [ -n "$COLOR_TAGGED" ]; then
+  if [ -n "$COLOR_TAGGED" ] && [ -z "$KONVERTIEREN_OHNE_HW" ]; then   # Test-Schalter: Software erzwingen
     ff $HWDEC $TRIM -i "$1" -map 0:v:0 "${AMAP[@]}" -c:v prores_videotoolbox -profile:v "$3" -pix_fmt p210le \
        -c:a pcm_s24le "$2" && return 0
     cancelled && return 1
@@ -587,17 +592,23 @@ i_make() {
     png)
       sips -s format png $rz "$src" --out "$out" >>"$LOG" 2>&1 && return 0
       [ -x "$FFMPEG" ] && ff -i "$src" -frames:v 1 $vf "$out" ;;
-    webp)
-      local tmp="$TMP/zwischenschritt.png"
-      rm -f "$tmp"
-      if sips -s format png $rz "$src" --out "$tmp" >>"$LOG" 2>&1; then vf=""; else tmp="$src"; fi
-      ff -i "$tmp" -frames:v 1 $vf -c:v libwebp -quality "$q" "$out" ;;
+    webp)   # aus der sRGB-Zwischendatei von webp_prep (ffmpeg dreht und verkleinert selbst)
+      ff -i "${WEBP_SRC:-$src}" -frames:v 1 $vf -c:v libwebp -quality "$q" "$out" ;;
   esac
+}
+# webp_prep <eingabe> – einmal pro Bild eine PNG-Zwischendatei in sRGB (WebP kennt hier
+# kein Farbprofil; ohne Umwandlung sehen iPhone-/P3-Fotos blass aus). Setzt WEBP_SRC.
+SRGB="/System/Library/ColorSync/Profiles/sRGB Profile.icc"
+webp_prep() {
+  WEBP_SRC="$TMP/zwischenschritt.png"; rm -f "$WEBP_SRC"
+  if [ -f "$SRGB" ]; then sips -s format png -m "$SRGB" "$1" --out "$WEBP_SRC" >>"$LOG" 2>&1 && return
+  else sips -s format png "$1" --out "$WEBP_SRC" >>"$LOG" 2>&1 && return; fi
+  WEBP_SRC="$1"   # sips kann die Datei nicht lesen → ffmpeg direkt
 }
 # img_convert <fmt> <eingabe> <ausgabe> <max. Breite> <max. Höhe>
 # Setzt IMG_W/IMG_H auf die Größe des Ergebnisses.
 img_convert() {
-  local fmt="$1" src="$2" out="$3" bw="$4" bh="$5" ow oh w h rs f q qs
+  local fmt="$1" src="$2" out="$3" bw="$4" bh="$5" ow oh w h rs f q qs hi
   read -r ow oh <<EOT
 $(img_dims "$src")
 EOT
@@ -608,25 +619,56 @@ EOT
   [ "$ow" -gt 0 ] && { [ "$w" -ne "$ow" ] || [ "$h" -ne "$oh" ]; } && rs=1
   IMG_W="$w"; IMG_H="$h"
   case "$fmt" in jpg) q=90 ;; webp) q=85 ;; *) q=0 ;; esac
+  WEBP_SRC=""; [ "$fmt" = webp ] && webp_prep "$src"
   i_make "$fmt" "$src" "$out" "$w" "$h" "$q" "$rs" || return 1
   fits "$out" && return 0
   [ "$ow" -gt 0 ] || return 2
-  # Zielgröße: Qualität nur leicht senken (80/70), dann schrittweise kleiner (je 85 %)
-  case "$fmt" in jpg|webp) qs="80 70" ;; *) qs="0" ;; esac
-  f=100
+  # Zielgröße: Qualität nur leicht senken (80/70 – ist das Ziel weit weg, gleich 70),
+  # dann verkleinern. Wie stark, wird aus dem letzten Ergebnis geschätzt (Dateigröße
+  # wächst etwa mit der Pixelzahl) – statt vieler kleiner Schritte meist 1–2 Versuche.
+  local last; last="$(fsize "$out")"
+  case "$fmt" in
+    jpg|webp) if [ "$last" -gt $((MAXB * 3 / 2)) ]; then qs="70"; else qs="80 70"; fi ;;
+    *) qs="" ;;
+  esac
+  for q in $qs; do
+    i_make "$fmt" "$src" "$out" "$IMG_W" "$IMG_H" "$q" "$rs" || return 1
+    fits "$out" && { log "  Ziel erreicht: ${IMG_W}x${IMG_H}, Qualität $q"; return 0; }
+    last="$(fsize "$out")"
+  done
+  f=1000; hi=1000   # Promille der Ausgangsgröße; hi = kleinste Größe, die noch zu groß war
   while :; do
-    for q in $qs; do
-      [ "$f" -eq 100 ] && [ "$fmt" = png ] && continue
-      i_make "$fmt" "$src" "$out" "$IMG_W" "$IMG_H" "$q" "$rs" || return 1
-      fits "$out" && { log "  Ziel erreicht: ${IMG_W}x${IMG_H}, Qualität $q"; return 0; }
-    done
-    f=$((f * 85 / 100))
+    f="$(awk -v f="$f" -v s="$last" -v t="$MAXB" 'BEGIN { n = f * sqrt(t / s) * 0.97; if (n > f * 0.9) n = f * 0.9; printf "%d", n }')"
     read -r IMG_W IMG_H <<EOT
-$(fit_box "$w" "$h" $((w * f / 100)) 0)
+$(fit_box "$w" "$h" $((w * f / 1000)) 0)
 EOT
     rs=1
     [ "$IMG_W" -lt 16 ] || [ "$IMG_H" -lt 16 ] && return 2
+    log "  zu groß ($(human "$last")) → ${IMG_W}x${IMG_H}"
+    i_make "$fmt" "$src" "$out" "$IMG_W" "$IMG_H" "$q" "$rs" || return 1
+    last="$(fsize "$out")"
+    fits "$out" && break
+    hi="$f"
   done
+  # Deutlich unter dem Ziel gelandet (bei sehr detailreichen Bildern schrumpft die Datei stärker
+  # als die Pixelzahl)? Bis zu 2× zwischen „passt“ und „zu groß“ nachbessern – kleine Bilder sind schnell
+  local lo="$f" lw="$IMG_W" lh="$IMG_H" c r
+  for r in 1 2; do
+    [ "$last" -ge $((MAXB * 8 / 10)) ] && break
+    c="$(awk -v lo="$lo" -v hi="$hi" -v s="$last" -v t="$MAXB" 'BEGIN { e = lo * sqrt(t / s) * 0.97; m = (lo + hi) / 2; printf "%d", (e < m ? e : m) }')"
+    [ "$c" -le $((lo + 10)) ] && break
+    cp "$out" "$out.ok"
+    read -r IMG_W IMG_H <<EOT
+$(fit_box "$w" "$h" $((w * c / 1000)) 0)
+EOT
+    if i_make "$fmt" "$src" "$out" "$IMG_W" "$IMG_H" "$q" 1 && fits "$out"; then
+      lo="$c"; lw="$IMG_W"; lh="$IMG_H"; last="$(fsize "$out")"; rm -f "$out.ok"
+    else
+      hi="$c"; mv "$out.ok" "$out"; IMG_W="$lw"; IMG_H="$lh"
+    fi
+  done
+  log "  Ziel erreicht: ${IMG_W}x${IMG_H}, Qualität $q ($(human "$(fsize "$out")"))"
+  return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -673,25 +715,26 @@ case "$cat" in
     if [ "$same_ext" = gif ]; then opts+=("GIF|640 px|480 px|320 px")
     else opts+=("MOV|ProRes 422|ProRes 422 HQ|ProRes 422 LT" "GIF|640 px|480 px|320 px" "MP3|$MP3Q" "WAV|$WAVQ"); fi
     opts+=("JPG|$STILLQ" "PNG|$STILLQ") ;;   # Standbild
+  # Bilder und Audio: auch das eigene Format (z. B. JPG → JPG zum Komprimieren,
+  # Verkleinern oder Metadaten entfernen; MP3 → MP3 mit kleinerer Bitrate)
   image)
     qlabel="Größe"; kind=image
-    [ "$same_ext" != jpg ]  && opts+=("JPG|$SIZES")
-    [ "$same_ext" != png ]  && opts+=("PNG|$SIZES")
-    [ "$same_ext" != webp ] && opts+=("WebP|$SIZES") ;;
+    opts+=("JPG|$SIZES" "PNG|$SIZES" "WebP|$SIZES") ;;
   audio)
     qlabel="Qualität"; kind=audio
-    [ "$same_ext" != mp3 ] && opts+=("MP3|$MP3Q")
-    [ "$same_ext" != wav ] && opts+=("WAV|$WAVQ")
-    [ "$same_ext" != m4a ] && opts+=("M4A|$AACQ")
-    [ "$same_ext" != aac ] && opts+=("AAC|$AACQ") ;;
+    opts+=("MP3|$MP3Q" "WAV|$WAVQ" "M4A|$AACQ" "AAC|$AACQ") ;;
 esac
 
-choice="$(choose "$prompt" "$qlabel" "$kind" "$MAXOK" "${opts[@]}")"
+# Letzte Auswahl je Dateiart merken (Format + Stufe) und beim nächsten Mal vorauswählen
+LAST="$DIR/letzte_auswahl_$kind"
+last="$(head -1 "$LAST" 2>/dev/null)"
+choice="$(choose "$prompt" "$qlabel" "$kind" "$MAXOK" "$last" "${opts[@]}")"
 [ -z "$choice" ] && exit 0
 IFS='|' read -r fmt q CW CH MAXB TSTART TEND MUTE META <<EOF
 $choice
 EOF
 log "AUSWAHL (v$VERSION): $choice"
+printf '%s|%s\n' "$fmt" "$q" >"$LAST" 2>/dev/null
 
 # Stufe → Parameter (p1/p2) und Zusatz im Dateinamen
 p1=0; p2=""; suffix=""
@@ -747,11 +790,77 @@ mmss() { awk -v t="$1" 'BEGIN { t = int(t + 0.5); printf "%d-%02d", t / 60, t % 
 hms() { awk -v t="$1" 'BEGIN { t = int(t + 0.5); printf "%d:%02d", t / 60, t % 60 }'; }
 gt() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a > b) }'; }   # a > b (Kommazahlen)
 
+# img_one <eingabe> <ergebnis> → setzt RC, SFX, REASON (ein Bild konvertieren)
+img_one() {
+  local src="$1" res="$2" isrc="$1" dw dh
+  RC=1; SFX=""; REASON=""; IMG_W=""; IMG_H=""
+  if [ -n "$META" ]; then
+    isrc="$TMP/ohne_metadaten.png"; rm -f "$isrc"
+    strip_meta "$src" "$isrc" || isrc=""
+  fi
+  if [ -z "$isrc" ]; then REASON="$(basename "$src") – Metadaten ließen sich nicht entfernen"; return; fi
+  img_convert "$ext" "$isrc" "$res" "$BW" "$BH"; RC=$?
+  read -r dw dh <<EOT
+$(img_dims "$isrc")
+EOT
+  [ -n "$IMG_W" ] && { [ "$IMG_W" != "$dw" ] || [ "$IMG_H" != "$dh" ]; } && SFX="_${IMG_W}x${IMG_H}"
+}
+# img_job <nr> <eingabe> – läuft im Hintergrund mit eigenem Temp-Ordner, Ergebnis in job<nr>/fertig
+img_job() {
+  trap - EXIT                      # sonst würde der Hintergrund-Prozess beim Ende $TMP löschen
+  local J="$TMP/job$1"; mkdir -p "$J"; TMP="$J"
+  log "START $fmt/$q ${CW:+B=$CW }${CH:+H=$CH }${MAXB:+max=$MAXB }${META:+ohne-Metadaten }: $2"
+  img_one "$2" "$J/ergebnis.$ext"
+  printf '%s\n%s\n%s\n' "$RC" "$SFX" "$REASON" >"$J/fertig.tmp" && mv "$J/fertig.tmp" "$J/fertig"
+}
+# collect <eingabe> <ergebnis> <rc> <zusatz> <grund> – Ergebnis neben das Original legen
+collect() {
+  local src="$1" res="$2" rc="$3" sfx="$4" reason="$5"
+  if { [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]; } && [ -s "$res" ]; then
+    out="$(outpath "$src" "$sfx" "$ext")"
+    mv "$res" "$out"; outs+=("$out")
+    ok=$((ok + 1)); log "OK → $out ($(human "$(fsize "$out")"))"
+    [ "$rc" -eq 2 ] && toobig="$toobig
+• $(basename "$out") – $(human "$(fsize "$out")")"
+  else
+    failed="$failed
+• ${reason:-$(basename "$src")}"; log "FEHLER${reason:+: $reason}"
+  fi
+}
+
 ok=0; failed=""; toobig=""; DONE=0; TOTAL=$#; CUR_DUR=0; TONEMAP=""; outs=()
 set_status "Konvertiere …"
 progress_ui >/dev/null 2>>"$LOG" &
 UIPID=$!
 disown "$UIPID" 2>/dev/null
+
+if [ "$fn" = img ] && [ $# -gt 1 ]; then
+  # Mehrere Bilder: mehrere gleichzeitig (so viele, wie der Mac Kerne hat, max. 8) – ca. 5× schneller
+  njobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"; [ "$njobs" -gt 8 ] && njobs=8
+  CUR_TEXT="Konvertiere $# Bilder nach $fmt …"; set_status "$CUR_TEXT"
+  count_done() { DONE=$(ls "$TMP"/job*/fertig 2>/dev/null | wc -l | tr -d ' '); set_status "$CUR_TEXT"; }
+  n=0
+  for src in "$@"; do
+    while [ "$(jobs -rp | wc -l)" -ge "$njobs" ] && ! cancelled; do count_done; sleep 0.1; done
+    cancelled && break
+    n=$((n + 1)); img_job "$n" "$src" &
+  done
+  while [ -n "$(jobs -rp)" ] && ! cancelled; do count_done; sleep 0.1; done
+  if cancelled; then   # laufende Bilder beenden; fertige werden trotzdem gespeichert
+    # erst den Auftrag beenden, dann seine Helfer (sips …) – umgekehrt könnte er noch auf ffmpeg ausweichen
+    for p in $(jobs -rp); do kids="$(pgrep -P "$p")"; kill -KILL "$p" $kids 2>/dev/null; done
+    log "ABGEBROCHEN"
+  fi
+  wait 2>/dev/null
+  n=0
+  for src in "$@"; do
+    n=$((n + 1)); J="$TMP/job$n"
+    [ -f "$J/fertig" ] || continue
+    { read -r rc; read -r sfx; read -r reason; } <"$J/fertig"
+    collect "$src" "$J/ergebnis.$ext" "$rc" "$sfx" "$reason"
+  done
+  set -- # Schleife unten überspringen
+fi
 
 for src in "$@"; do
   res="$TMP/ergebnis.$ext"; rm -f "$res"
@@ -779,17 +888,7 @@ for src in "$@"; do
   isrc="$src"
   if [ -n "$reason" ]; then rc=1
   elif [ "$fn" = img ]; then
-    if [ -n "$META" ]; then
-      isrc="$TMP/ohne_metadaten.png"; rm -f "$isrc"
-      strip_meta "$src" "$isrc" || isrc=""
-    fi
-    if [ -z "$isrc" ]; then rc=1; reason="$(basename "$src") – Metadaten ließen sich nicht entfernen"
-    else img_convert "$ext" "$isrc" "$res" "$BW" "$BH"; rc=$?; fi
-    sfx=""
-    read -r dw dh <<EOT
-$(img_dims "${isrc:-$src}")
-EOT
-    [ -n "$IMG_W" ] && { [ "$IMG_W" != "$dw" ] || [ "$IMG_H" != "$dh" ]; } && sfx="_${IMG_W}x${IMG_H}"
+    img_one "$src" "$res"; rc=$RC; sfx="$SFX"; reason="$REASON"
   elif [ "$fn" = v_still ]; then
     v_still "$src" "$res" "$ext"; rc=$?
     if [ "$STILL_AT" = end ]; then sfx="_bild_ende"; else sfx="_bild_$(mmss "$STILL_AT")"; fi
@@ -801,16 +900,7 @@ EOT
   fi
   if cancelled; then log "ABGEBROCHEN"; break; fi
   DONE=$((DONE + 1))
-  if { [ $rc -eq 0 ] || [ $rc -eq 2 ]; } && [ -s "$res" ]; then
-    out="$(outpath "$src" "$sfx" "$ext")"
-    mv "$res" "$out"; outs+=("$out")
-    ok=$((ok + 1)); log "OK → $out ($(human "$(fsize "$out")"))"
-    [ $rc -eq 2 ] && toobig="$toobig
-• $(basename "$out") – $(human "$(fsize "$out")")"
-  else
-    failed="$failed
-• ${reason:-$(basename "$src")}"; log "FEHLER${reason:+: $reason}"
-  fi
+  collect "$src" "$res" "$rc" "$sfx" "$reason"
 done
 
 kill "$UIPID" 2>/dev/null; UIPID=""
@@ -829,7 +919,7 @@ EOF
 fi
 
 if cancelled; then
-  if [ $ok -gt 0 ]; then notify "Abgebrochen – $ok von $# Dateien sind fertig."
+  if [ $ok -gt 0 ]; then notify "Abgebrochen – $ok von $TOTAL Dateien sind fertig."
   else notify "Abgebrochen."; fi
 elif [ -n "$failed" ]; then
   tip=""
